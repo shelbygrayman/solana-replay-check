@@ -1,0 +1,39 @@
+{
+  "python": "3.12.16",
+  "system": "Linux",
+  "machine": "x86_64",
+  "blocks": 1000,
+  "expected_ids": 100000,
+  "stored_rows": 100000,
+  "affected_blocks": 400,
+  "count_only": {
+    "detected": 200,
+    "missed": 200,
+    "clean_false_alarms": 0,
+    "median_ms": 10.359,
+    "runs_ms": [
+      11.377,
+      9.237,
+      10.359,
+      10.83,
+      8.925,
+      10.443,
+      8.483
+    ]
+  },
+  "replay_check": {
+    "detected": 400,
+    "missed": 0,
+    "clean_false_alarms": 0,
+    "median_ms": 225.115,
+    "runs_ms": [
+      240.19,
+      235.258,
+      225.115,
+      232.949,
+      174.425,
+      180.13,
+      181.324
+    ]
+  }
+}
