@@ -19,6 +19,25 @@ first mismatch at 903 | use --json for IDs
 
 Exit 1 is intentional here. Slot 903 points to 901 as its parent, so 902 was skipped. At 903 the database stored the same transaction twice and lost a different one. Slot 904 matches, but the contiguous checkpoint stays at 902.
 
+## Live mainnet check
+
+[View the 21 December 2026 run](https://github.com/shelbygrayman/solana-replay-check/actions/runs/50782454927). The signatures and accounts responses from one public RPC agreed on 941 transaction IDs across finalized slots 484170788 to 484170790.
+
+| Input | Rows | Missing | Duplicate rows | Reconciled through |
+| --- | ---: | ---: | ---: | ---: |
+| Unmodified RPC data | 941 | 0 | 0 | 484170790 |
+| One ID replaced in a copy of slot 484170789 | 941 | 1 | 1 | 484170788 |
+
+The fault was injected in memory. This checks two response formats from the same provider. It does not measure a real stream outage or establish agreement across independent nodes.
+
+Run [Live RPC check](https://github.com/shelbygrayman/solana-replay-check/actions/workflows/live.yml) manually in your fork, or run the following locally.
+
+```sh
+SOLANA_RPC_URL=https://api.mainnet.solana.com python3 live_smoke.py
+```
+
+Each run reads three recent finalized blocks. Slots and totals change. No wallet is needed. Public endpoints may rate limit requests.
+
 ## Audit your own reconnect
 
 1. Start with the last checkpoint you trust. Select an end slot containing a known finalized block. Use the same cluster and transaction selection on both sides.
