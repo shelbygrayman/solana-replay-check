@@ -1,0 +1,29 @@
+name: Live RPC check
+on:
+  workflow_dispatch:
+    inputs:
+      cluster:
+        description: Public Solana RPC
+        type: choice
+        required: true
+        default: mainnet
+        options:
+          - mainnet
+          - devnet
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Compare finalized signatures and inject one duplicate locally
+        env:
+          SOLANA_RPC_URL: ${{ inputs.cluster == 'mainnet' && 'https://api.mainnet.solana.com' || 'https://api.devnet.solana.com' }}
+        run: python live_smoke.py
