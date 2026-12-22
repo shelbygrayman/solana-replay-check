@@ -4,6 +4,8 @@ Your stream came back. Did the missing transactions come back with it?
 
 Compare rows committed by a Solana indexer with transaction IDs from finalized blocks. Find the first unresolved slot, export the exact missing IDs, and catch a duplicate that hides a dropped transaction. Python 3.10+ with no dependencies.
 
+Using more than one transaction filter? [Try the offline Yellowstone example](#audit-a-filtered-yellowstone-stream).
+
 ## Try the six row example
 
 ```sh
@@ -69,11 +71,82 @@ Use Bash for this pipeline and check that the export succeeded. An empty export 
 
 `issues[].duplicate_rows` maps IDs to copies beyond the first. A repeated unexpected ID counts once as unexpected plus each additional copy as a duplicate. `highest_stored_slot` measures the export, not the live wire. `reconciled_through` includes proven skips and stops immediately before the first discrepancy. `backlog_slots` is the remaining slot span, including any later matches. The tool never writes to your database.
 
+## Audit a filtered Yellowstone stream
+
+A swap can match two subscriptions and still produce one database row. A failed transaction can mention the right program and produce no row at all. Build the expected set from the filters your indexer actually used.
+
+Try this offline in a fresh directory containing the scripts. The example command creates a new folder and refuses to overwrite one.
+
+```sh
+python3 filter_bench.py --example sample
+python3 yellowstone.py sample/filters.json --blocks sample/blocks.json \
+  --after 900 --through 905 > sample/window.json &&
+python3 replay_check.py check sample/window.json sample/clean.jsonl &&
+python3 replay_check.py check sample/window.json sample/dirty.jsonl
+```
+
+Both exports have 15 rows. The clean one passes. The second exits 1 with three missing IDs, one unexpected ID and two duplicate rows. The checkpoint stays at 900. Add `--json` to the last command to inspect the exact IDs.
+
+### Use your own filters
+
+Copy just the `transactions` section of your [Yellowstone request](https://github.com/rpcpool/yellowstone-grpc#transactions) into a local file. For example, this rule selects successful transactions mentioning the Token Program and excludes simple votes.
+
+```json
+{
+  "transactions": {
+    "token": {
+      "accountInclude": ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"],
+      "vote": false,
+      "failed": false
+    }
+  }
+}
+```
+
+Set `SOLANA_RPC_URL` as described above. Replace the example bounds with your own trusted checkpoint and finalized end block. Keep captures outside the repository.
+
+```sh
+python3 yellowstone.py filters.json --after 378967387 --through 378967388 > window.json &&
+python3 replay_check.py check window.json committed.jsonl --json
+```
+
+| Field | Selection rule |
+| --- | --- |
+| `accountInclude` | At least one listed key appears |
+| `accountRequired` | All listed keys appear |
+| `accountExclude` | None of the listed keys appear |
+| `signature` | First signature matches exactly |
+| `failed` | True selects failures, false selects successes |
+| `vote` | True selects simple votes, false excludes them |
+
+Snake case also works. Conditions within one rule must all hold. Empty lists impose no condition. Omit a boolean to allow both states. A named empty object selects everything. A transaction matching several names appears once. Use this mode for a database with one row per transaction. For separate destinations, audit one rule and its corresponding export at a time.
+
+The reference file includes `selection.matches` per rule, `scanned`, `selected` and `overlapping` totals. The scope identifies the sorted JSON config by SHA-256. Treat the file as private. It contains rule names and transaction IDs. The checker cannot tell whether you exported the correct database rows or used the same filters throughout the window.
+
+### Evidence and limits
+
+- Live capture requests full finalized JSON blocks with transaction versions through 1. Only the block request goes to the provider. Filters run locally. For offline use, pass `--blocks` with a JSON array of full `getBlock` result objects, each augmented with its numeric `slot`. Supply exactly the produced blocks in the window. The caller must verify finality for saved data.
+- Account matching uses static keys and resolved lookup addresses. Membership alone cannot establish that a particular instruction ran. Votes use the [Solana simple vote definition](https://docs.rs/solana-client/4.1.0/solana_client/rpc_response/transaction/simple_vote_transaction_checker/fn.is_simple_vote_transaction_impl.html). Check provider semantics before relying on this reconstruction.
+- This mode covers the six fields above. It rejects other filter fields, incomplete lookup counts, missing metadata and broken ancestry. Exit 2 gives no usable reference. It cannot prove that an RPC returned every transaction or reproduce provider-specific stream behaviour. Full blocks can exceed the existing 32 MiB response limit.
+
+### Reproduce the filtered benchmark
+
+Run `python3 filter_bench.py` for seven timed runs after warmup. [Raw timings](filter_results.json) were recorded on Linux x86_64 with Python 3.12.16. The synthetic fixture uses 500 blocks with 80 transactions each and repeated account keys. Each rule matches 10,000 transactions. They share 5,000, leaving 15,000 distinct IDs. The clean export comes from fixed case numbers independent of the matcher.
+
+Using only the example exchange key as a deliberately broader subscription reports 15,000 missing and 5,000 unexpected IDs on that clean export. Both intended rules together report zero. Building their reference took a median 505.618 ms. The audit timings below start with that reference already built.
+
+| Audit | Affected blocks found | Clean blocks flagged | Median |
+| --- | ---: | ---: | ---: |
+| Row counts | 200 / 400 | 0 / 500 | 0.962 ms |
+| Transaction IDs | 400 / 400 | 0 / 500 | 28.623 ms |
+
+Every five blocks contain a deletion, a duplicate, a replacement with a duplicate, a replacement with a failed transaction and a clean control. The two replacements preserve block counts. The timings exclude fixture generation, JSON parsing, network and output. These are offline measurements. No live Yellowstone connection is used.
+
 ## What the checker trusts
 
 - Capture walks backward with one finalized [getBlock](https://solana.com/docs/rpc/http/getblock) call per produced block. Linked parent slots establish skipped intervals. A null response, mismatched hash link or missing required parent makes the window unresolved. The prior checkpoint is trusted. The checker does not authenticate the RPC provider or verify completeness inside a returned block.
 - Default scope includes votes and failed transactions. Account mode checks membership in the returned account keys, including lookup keys, and requests transaction versions through 1. Some providers may reject that option. It does not check for a particular instruction, program invocation or success status.
-- For complex subscriptions, supply your own independently filtered reference in the format of `reference.json`. Retain every produced block and both hash fields, including blocks with zero matching IDs. Give the scope a descriptive name. Filter equivalence and cluster selection remain your responsibility.
+- For subscriptions outside the supported filters, supply your own independently filtered reference in the format of `reference.json`. Retain every produced block and both hash fields, including blocks with zero matching IDs. Give the scope a descriptive name. Filter equivalence and cluster selection remain your responsibility.
 - IDs are compared as strings after Base58 alphabet and length checks. A match says nothing about decoded payloads or intermediate account writes. Use finalized rows only. Capture is sequential, limited to 10,000 slots and 32 MiB per response. The audit holds the window in memory. Start small. Avoid publishing raw captures from private subscriptions.
 
 ## Reproduce the benchmark

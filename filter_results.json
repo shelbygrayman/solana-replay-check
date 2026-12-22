@@ -1,0 +1,59 @@
+{
+  "python": "3.12.16",
+  "system": "Linux",
+  "arch": "x86_64",
+  "blocks": 500,
+  "faults": 400,
+  "scanned": 40000,
+  "selected": 15000,
+  "overlapping": 5000,
+  "matches": {
+    "swaps": 10000,
+    "vault": 10000
+  },
+  "stored": 15000,
+  "selection": {
+    "median_ms": 505.618,
+    "runs_ms": [
+      507.463,
+      512.784,
+      505.618,
+      485.671,
+      502.53,
+      537.213,
+      503.967
+    ]
+  },
+  "one_account_clean": {
+    "missing": 15000,
+    "unexpected": 5000
+  },
+  "counts": {
+    "median_ms": 0.962,
+    "runs_ms": [
+      1.881,
+      0.751,
+      0.912,
+      0.971,
+      1.133,
+      0.874,
+      0.962
+    ],
+    "found": 200,
+    "clean_flags": 0
+  },
+  "ids": {
+    "median_ms": 28.623,
+    "runs_ms": [
+      30.036,
+      28.623,
+      28.737,
+      27.726,
+      25.049,
+      29.315,
+      28.065
+    ],
+    "found": 400,
+    "clean_flags": 0
+  }
+}
