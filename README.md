@@ -6,6 +6,8 @@ Compare rows committed by a Solana indexer with transaction IDs from finalized b
 
 Using more than one transaction filter? [Try the offline Yellowstone example](#audit-a-filtered-yellowstone-stream).
 
+Already logging incoming transactions? [Compare receipts with committed rows](#did-the-app-see-the-missing-transaction).
+
 ## Try the six row example
 
 ```sh
@@ -141,6 +143,78 @@ Using only the example exchange key as a deliberately broader subscription repor
 | Transaction IDs | 400 / 400 | 0 / 500 | 28.623 ms |
 
 Every five blocks contain a deletion, a duplicate, a replacement with a duplicate, a replacement with a failed transaction and a clean control. The two replacements preserve block counts. The timings exclude fixture generation, JSON parsing, network and output. These are offline measurements. No live Yellowstone connection is used.
+
+## Did the app see the missing transaction?
+
+Compare a finalized reference with two independent exports. Log the first transaction signature at the point your application receives it, before deduplication. Export the database after the writer has caught up. Keep all repeats in both files.
+
+Try it with the [offline Yellowstone example](#audit-a-filtered-yellowstone-stream) above. Use its clean export as a simulated receipt log.
+
+```sh
+python3 receipts.py sample/window.json sample/clean.jsonl sample/dirty.jsonl
+```
+
+```text
+mismatch  |  15 expected  |  15 receipts  |  15 stored
+0 missing from both  |  3 received only  |  0 stored only
+unexpected IDs  |  0 receipts only  |  1 storage only  |  0 both
+0 repeated receipts  |  2 duplicate stored rows
+storage mismatch  |  reconciled through 900 of 905
+first mismatch at 901 | use --json for IDs
+```
+
+All three counts agree. Three expected IDs reached the application and never appeared in the database export. Start with the queue, writer and export query. The first affected slot is 901, so the storage checkpoint stays at 900.
+
+### Use real logs
+
+Both exports use the same JSONL format as [stored.jsonl](stored.jsonl). Supply a numeric slot and a Base58 first signature. Replace either export path with `-` to read stdin. Use the same cluster, filters and window on both sides, excluding `after` and including `through`.
+
+```sh
+python3 receipts.py window.json received.jsonl committed.jsonl --json > comparison.json
+```
+
+For [Yellowstone transaction updates](https://github.com/rpcpool/yellowstone-grpc/blob/master/yellowstone-grpc-proto/proto/geyser.proto), add `--yellowstone`. Supply one transaction update per line in [ProtoJSON](https://protobuf.dev/programming-guides/json/) as the **receipt** file. The reader extracts `transaction.slot` (decimal string or integer) and `transaction.transaction.signature` (64 bytes in standard padded Base64). It converts the signature to Base58. Filter out heartbeats and other update types first. Raw protobuf, SDK buffer dumps and mixed streams are unsupported. The database file still uses the simple JSONL format.
+
+| JSON field | What the evidence shows |
+| --- | --- |
+| `missing_both` | Expected ID absent from both exports. Check capture coverage and replay history. |
+| `received_only` | Expected ID present only in receipts. Check processing and persistence. |
+| `stored_only` | Expected ID present only in storage. Check other writers, backfills and gaps in logging. |
+| `unexpected_receipt`, `unexpected_storage`, `unexpected_both` | ID outside the reference set in one or both exports. Check filters, commitment and forks. |
+| `receipt_repeats`, `storage_duplicates` | Copies beyond the first for a given slot and signature. |
+
+The first six counts refer to distinct slot and signature pairs. Repeats are counted separately. The `issues` array includes exact IDs and repeat counts, even on a repeat-only match. Keep reports and logs private.
+
+Exit 0 means both sets match with one stored row per ID. Repeat deliveries alone are fine. Exit 1 means a set difference or duplicate stored row. `first_mismatch` covers both exports. `storage_reconciled_through` is the existing database checkpoint and ignores receipt gaps. Exit 2 means invalid input or unavailable evidence and produces no report.
+
+Verify both exports succeeded. Empty files count as zero rows. A missing log entry cannot prove a provider dropped an update. Processed updates can belong to forks. The comparison checks transaction identities, not payloads, timestamps or execution order. It makes no network calls or database changes.
+
+### Reproduce the receipt benchmark
+
+Run `python3 receipt_bench.py` for seven runs after warmup. Each synthetic input has 100,000 entries across 1,000 produced blocks. Every block retains its row count. In each group of ten blocks, replace one ID with a duplicate in both exports, storage alone or receipts alone in three separate blocks. Two more blocks substitute either the same unexpected ID or different unexpected IDs across exports. Five blocks stay clean.
+
+| Check | Affected blocks found | Median |
+| --- | ---: | ---: |
+| Stored row counts | 0 / 500 | 9.711 ms |
+| Stored IDs | 400 / 500 | 171.585 ms |
+| Receipts and stored IDs | 500 / 500 | 386.060 ms |
+| Receipts and stored IDs including text parsing | 500 / 500 | 1341.569 ms |
+
+The extra 100 blocks have receipt gaps and correct storage. Both ID checks found all 400 storage discrepancies. The receipt check also passed two controls with correct storage, one with clean receipts and one with every receipt delivered twice.
+
+<details>
+<summary>All seven timings in milliseconds on Linux x86_64 with Python 3.12.16</summary>
+
+```text
+Counts     10.089     9.711     9.673     9.296     9.290     9.852     9.803
+Storage   190.449   162.700   164.844   195.961   171.585   160.247   183.183
+Both      367.311   378.067   442.046   386.060   508.521   443.238   369.935
+Text     1460.726  1531.771  1313.100  1217.229  1340.396  1341.569  1493.515
+```
+
+The first three checks use parsed inputs. The last includes reading in-memory JSON and simple JSONL strings. All exclude fixture generation, disk, network, ProtoJSON conversion and report serialization.
+
+</details>
 
 ## What the checker trusts
 
