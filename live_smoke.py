@@ -16,7 +16,7 @@ STREAM = r"""
 // Read a bounded sample. Ignore the first and last slot at the capture edges.
 const ws = new WebSocket("wss://api.mainnet.solana.com");
 const seen = new Map();
-let sub;
+let sub, windowSlots, early;
 const fail = () => process.exit(1);
 setTimeout(fail, 16000);
 ws.onerror = ws.onclose = fail;
@@ -34,16 +34,21 @@ ws.onmessage = event => {
   if (msg.method !== "logsNotification" || msg.params.subscription !== sub) fail();
   const {context: {slot}, value: {signature}} = msg.params.result;
   if (!Number.isSafeInteger(slot) || typeof signature !== "string") fail();
+  if (windowSlots && !windowSlots.includes(slot)) return;
   if (!seen.has(slot)) seen.set(slot, []);
   const txs = seen.get(slot);
   if (txs.length >= 10000) fail();
   txs.push({slot, signature});
-  if (seen.size === 7) {
-    const rows = Array.from(seen.values()).slice(1, 4).flat();
-    ws.onclose = null;
-    ws.onmessage = null;
-    ws.close();
-    process.stdout.write(JSON.stringify(rows), () => process.exit(0));
+  if (!windowSlots && seen.size === 7) {
+    windowSlots = Array.from(seen.keys()).sort((a, b) => a - b).slice(1, 4);
+    const sample = () => windowSlots.flatMap(n => seen.get(n));
+    early = sample();
+    setTimeout(() => {
+      const payload = JSON.stringify({early, final: sample()});
+      ws.onclose = ws.onmessage = null;
+      ws.close();
+      process.stdout.write(payload, () => process.exit(0));
+    }, 6000);
   }
 };
 """
@@ -165,7 +170,8 @@ def verify(doc, received, slots):
 def main():
     cluster = ENDPOINTS.get(urlsplit(os.environ.get("SOLANA_RPC_URL", "")).hostname,
                             "Custom endpoint")
-    received = stream()
+    sample = stream()
+    received = sample["final"] if sample else None
     doc, control, slots = collect(fetch, received)
     # Keep actual discrepancies visible. Inject faults only into a verified control.
     results = verify(doc, control, slots)
@@ -197,9 +203,14 @@ def main():
     if observed:
         extra = observed["unexpected_both"]
         missing = observed["missing_both"]
+        early = baseline(doc, sample["early"])[0]
         lines[6:6] = [
             f"**WebSocket {observed['status']}** · {observed['receipt_rows']:,} receipts · "
             f"{missing:,} missing · {extra:,} unexpected · {observed['receipt_repeats']:,} repeats",
+            "",
+            f"**Six seconds later** · Missing IDs fell from {early['missing_both']:,} to {missing:,}."
+            if early["missing_both"] != missing else
+            f"**Six seconds later** · Missing ID count unchanged at {missing:,}.",
             "",
         ]
         if observed["status"] != "match":
