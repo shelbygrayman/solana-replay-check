@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from backfill import plan, recover
 from replay_check import audit, capture, require, rpc
 
 ENDPOINTS = {
@@ -58,15 +59,29 @@ def verify(call=fetch):
     require(fault["issues"] == [expected] and fault["reconciled_through"] == target - 1,
             "incorrect fault detection or checkpoint")
     require(clean["stored_rows"] == fault["stored_rows"], "row count changed")
-    return slots, clean, fault
+    # Fetch a full block only for the missing ID. Check the equal-count trap
+    # before explicitly removing the known local duplicate in a second copy.
+    work = plan(doc, rows)
+    require(work["gaps"] == {target: [lost]}, "incorrect backfill plan")
+    staged = list(recover(doc, work["gaps"], call, limit=1))
+    require(len(staged) == 1 and staged[0]["signature"] == lost
+            and staged[0]["payload"]["transaction"]["signatures"][0] == lost,
+            "wrong payload staged")
+    added = audit(doc, rows + staged)
+    require(added["missing"] == 0 and added["duplicate_rows"] == 1
+            and added["reconciled_through"] == target - 1, "duplicate should still block")
+    repaired = audit(doc, rows[:i] + staged + rows[i + 1:])
+    require(repaired["status"] == "match" and repaired["reconciled_through"] == through,
+            "controlled repair did not reconcile")
+    return slots, clean, fault, added, repaired
 
 
 def main():
     cluster = ENDPOINTS.get(urlsplit(os.environ.get("SOLANA_RPC_URL", "")).hostname,
                             "Custom endpoint")
-    slots, clean, fault = verify()
+    slots, clean, fault, added, repaired = verify()
     report = [
-        "## Solana Replay Check",
+        "## Solana Replay Check · Targeted backfill",
         "",
         f"**{cluster}** · 3 finalized blocks · {clean['expected_ids']:,} transaction IDs",
         "",
@@ -75,11 +90,12 @@ def main():
         "| Input | Rows | Missing | Duplicates | Reconciled through |",
         "| :--- | ---: | ---: | ---: | ---: |",
     ]
-    for name, result in [("Live RPC", clean), ("Injected fault", fault)]:
+    for name, result in [("Live RPC", clean), ("Injected fault", fault),
+                         ("Added missing ID", added), ("Removed known duplicate", repaired)]:
         report.append(f"| {name} | {result['stored_rows']:,} | {result['missing']} | "
                       f"{result['duplicate_rows']} | {result['reconciled_through']} |")
-    report += ["", f"**PASS** · One ID was replaced with a duplicate in a copy of slot {slots[1]}.",
-               "", "Same provider, two RPC formats. No chain writes.", ""]
+    report += ["", f"**PASS** · One full block fetched for the gap at slot {slots[1]}.",
+               "", "One provider. Fault and repair in memory only. No chain or database writes.", ""]
     output = "\n".join(report)
     print(output)
     if "GITHUB_STEP_SUMMARY" in os.environ:
