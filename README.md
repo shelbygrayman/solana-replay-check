@@ -8,6 +8,8 @@ Using more than one transaction filter? [Try the offline Yellowstone example](#a
 
 Already logging incoming transactions? [Compare receipts with committed rows](#did-the-app-see-the-missing-transaction).
 
+Found a gap? [Recover just the missing transactions](#recover-missing-transactions).
+
 ## Try the six row example
 
 ```sh
@@ -40,7 +42,7 @@ Run [Live RPC check](https://github.com/shelbygrayman/solana-replay-check/action
 SOLANA_RPC_URL=https://api.mainnet.solana.com python3 live_smoke.py
 ```
 
-Each run reads three recent finalized blocks. Slots and totals change. No wallet is needed. Public endpoints may rate limit requests.
+Each run reads three recent finalized blocks and fetches the affected block again for a [controlled repair](#recover-missing-transactions). Slots and totals change. No wallet is needed. Public endpoints may rate limit requests.
 
 ## Audit your own reconnect
 
@@ -215,6 +217,67 @@ Text     1460.726  1531.771  1313.100  1217.229  1340.396  1341.569  1493.515
 The first three checks use parsed inputs. The last includes reading in-memory JSON and simple JSONL strings. All exclude fixture generation, disk, network, ProtoJSON conversion and report serialization.
 
 </details>
+
+## Recover missing transactions
+
+Start with a trusted finalized window and a consistent export of committed rows. The default command produces an offline plan. It sends nothing to an RPC.
+
+```sh
+python3 backfill.py reference.json stored.jsonl --json
+```
+
+The bundled example needs one ID from slot 903. A duplicate also needs review. The tool never removes rows or advances a checkpoint. The plan comes from the two original inputs each time.
+
+### Try a full recovery offline
+
+Run the [Yellowstone example](#audit-a-filtered-yellowstone-stream) above first. Its last command returns 1 intentionally. Start in a fresh example directory if you already have a staged file.
+
+```sh
+python3 backfill.py sample/window.json sample/dirty.jsonl \
+  --blocks sample/blocks.json --output sample/staged.jsonl
+```
+
+The output contains exactly three missing transactions from three blocks. Check the effect of adding them to a copy of the export.
+
+```sh
+cat sample/dirty.jsonl sample/staged.jsonl | python3 replay_check.py check sample/window.json -
+```
+
+All missing IDs are now present. The two duplicate rows and one unexpected ID still need investigation. The checkpoint moves only to 901. The original export is untouched.
+
+### Fetch from a provider
+
+Set `SOLANA_RPC_URL` for the same cluster and use a new private path outside the repository. Check the plan and make sure the database export succeeded first. An empty export requests every selected transaction.
+
+```sh
+python3 backfill.py window.json committed.jsonl --max-blocks 10 --output ../staged.jsonl
+```
+
+The tool requests one full [getBlock](https://solana.com/developers/docs/rpc/http/getblock) response per affected block with finalized commitment, JSON encoding and versions through 1. Only slot numbers and the fixed RPC options go to the provider. The default cap is 25 blocks. Exceeding it stops the entire job before any requests. Offline mode accepts the same saved block format as the Yellowstone example and allows additional blocks.
+
+For each requested slot, the blockhash, parent slot and parent hash must match. All expected IDs for that slot must be present. Unfiltered references also reject extra IDs. Repeated RPC IDs, unsupported selected transactions or incomplete required metadata abort the export. Filtered references define the trusted subset. The tool checks identities and structure, without authenticating the provider or verifying execution.
+
+Each JSONL row contains `slot`, `signature`, `blockhash`, zero based block `index` and the full returned transaction entry under `payload`. Rows follow slot and block order. The file is published only after all checks succeed, using a hard link on the destination filesystem. Existing paths are never replaced. A clean window produces an empty file. Use the payloads with your normal idempotent ingestion path, then export again and run the original audit. Keep logs, exports and staged files private.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Original export matched. No work needed. |
+| 1 | Original export differed. Review the plan or staged count, duplicates and unexpected IDs. |
+| 2 | Input, cap, RPC, evidence or file error. No usable new export. |
+
+### Mainnet check and benchmark
+
+[29 December 2026 run](https://github.com/shelbygrayman/solana-replay-check/actions/runs/52464110264) compared 1,004 IDs from three finalized blocks. A local copy replaced one ID at 487294675 with a duplicate. One full block request recovered the missing payload. The checkpoint held at 487294674 until the known duplicate was removed from the copy, then reached 487294676. This was a controlled test on one provider. No production database was changed.
+
+Run `python3 backfill_bench.py` to print all seven runs after warmup. Both paths audit the same 15,000 selected rows from 500 synthetic blocks of 80 transactions each, parse the requested JSON and check the exact recovered set. The baseline rereads every block. The targeted path uses the affected slots from the plan.
+
+| Scenario | Missing IDs | Full reads | Targeted reads | Full median | Targeted median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clean | 0 | 500 | 0 | 208.730 ms | 34.544 ms |
+| Five missing in each of 20 blocks | 100 | 500 | 20 | 182.804 ms | 43.007 ms |
+| One missing per block | 500 | 500 | 500 | 279.853 ms | 257.055 ms |
+
+The sparse case parsed 748,072 bytes instead of 18,701,801. Dense loss saves no reads. Timings are offline measurements on Linux x86_64 with Python 3.12.16, cyclic GC disabled. They exclude initial capture, fixture generation, network, disk and output serialization. A full block may be more expensive than a single transaction lookup for isolated losses.
 
 ## What the checker trusts
 
